@@ -28,6 +28,7 @@ from .f4m import F4mFD
 from .fc2 import FC2LiveFD
 from .hls import HlsFD
 from .http import HttpFD
+from .http_range import HttpRangeFD
 from .ism import IsmFD
 from .mhtml import MhtmlFD
 from .niconico import NiconicoLiveFD
@@ -119,6 +120,9 @@ def _get_suitable_downloader(info_dict, protocol, params, default):
             return HlsFD
         elif params.get('hls_prefer_native') is False:
             return FFmpegFD
+
+    if protocol in ('http', 'https') and default is HttpFD and HttpRangeFD.can_download(info_dict, params):
+        return HttpRangeFD
 
     return PROTOCOL_MAP.get(protocol, default)
 

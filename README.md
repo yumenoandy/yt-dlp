@@ -559,7 +559,8 @@ Tip: Use `CTRL`+`F` (or `Command`+`F`)  to search by keywords
 
 ## Download Options:
     -N, --concurrent-fragments N    Number of fragments of a dash/hlsnative
-                                    video that should be downloaded concurrently
+                                    video, or chunks of a YouTube https format,
+                                    that should be downloaded concurrently
                                     (default is 1)
     -r, --limit-rate RATE           Maximum download rate in bytes per second,
                                     e.g. 50K or 4.2M

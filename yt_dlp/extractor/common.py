@@ -260,6 +260,9 @@ class InfoExtractor:
                     * downloader_options  A dictionary of downloader options
                                  (For internal use only)
                                  * http_chunk_size Chunk size for HTTP downloads
+                                 * range_query     Name of the query parameter that takes a byte range.
+                                                   Allows downloading chunks concurrently;
+                                                   needs http_chunk_size and an exact filesize
                                  * ffmpeg_args     Extra arguments for ffmpeg downloader (input)
                                  * ffmpeg_args_out Extra arguments for ffmpeg downloader (output)
                                  * ws              (NiconicoLiveFD only) WebSocketResponse
