@@ -310,7 +310,10 @@ class Updater:
                     f'Invalid update channel {self.requested_channel!r} requested. '
                     f'Valid channels are {", ".join(self._update_sources)}', True)
 
-        self._identifier = f'{detect_variant()} {system_identifier()}'
+    @functools.cached_property
+    def _identifier(self):
+        # Probing the platform is slow (libc_ver scans the whole executable) and only needed when updating
+        return f'{detect_variant()} {system_identifier()}'
 
     @property
     def current_version(self):
