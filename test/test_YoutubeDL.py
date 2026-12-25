@@ -22,6 +22,7 @@ from yt_dlp.postprocessor.common import PostProcessor
 from yt_dlp.utils import (
     DEFAULT_OUTTMPL,
     OUTTMPL_TYPES,
+    BotCheckError,
     ExtractorError,
     LazyList,
     OnDemandPagedList,
@@ -1305,6 +1306,51 @@ class TestYoutubeDL(unittest.TestCase):
         self.assertEqual(downloaded['id'], '2')
         self.assertEqual(downloaded['extractor'], 'Video')
         self.assertEqual(downloaded['extractor_key'], 'Video')
+
+    def test_playlist_stops_on_bot_checks(self):
+        def attempted(*playlists):
+            """Each playlist is a string of outcomes: o = ok, x = other error, B = bot check"""
+            ydl = YDL({'ignoreerrors': True})
+            ydl.trouble = lambda *args, **kwargs: None
+            seen = []
+
+            class VideoIE(InfoExtractor):
+                _VALID_URL = r'video:(?P<id>\w+)'
+
+                def _real_extract(self, url):
+                    video_id = self._match_id(url)
+                    seen.append(video_id[0])
+                    if video_id[0] == 'B':
+                        raise BotCheckError('bot', expected=True)
+                    if video_id[0] == 'x':
+                        raise ExtractorError('unavailable', expected=True)
+                    return {'id': video_id, 'title': video_id, 'url': TEST_URL}
+
+            class PlaylistIE(InfoExtractor):
+                _VALID_URL = r'playlist:(?P<id>[\w,]+)'
+
+                def _real_extract(self, url):
+                    playlist_id = self._match_id(url)
+                    if ',' in playlist_id:
+                        return self.playlist_result([
+                            self.url_result(f'playlist:{part}') for part in playlist_id.split(',')], playlist_id)
+                    return self.playlist_result([
+                        self.url_result(f'video:{outcome}{i}') for i, outcome in enumerate(playlist_id)], playlist_id)
+
+            ydl.add_info_extractor(VideoIE(ydl))
+            ydl.add_info_extractor(PlaylistIE(ydl))
+            for playlist in playlists:
+                ydl.extract_info(f'playlist:{playlist}')
+            return ''.join(seen)
+
+        self.assertEqual(attempted('ooBBBBBB'), 'ooBBB')
+        self.assertEqual(attempted('BBoBBoBB'), 'BBoBBoBB')
+        self.assertEqual(attempted('xxxxxx'), 'xxxxxx')
+        self.assertEqual(attempted('BxBxBBB'), 'BxBxB')
+        # Nested playlists stop as a whole, and a later playlist gets one new attempt
+        self.assertEqual(attempted('BBBB,oooo'), 'BBB')
+        self.assertEqual(attempted('BBBB', 'xBBB'), 'BBBxB')
+        self.assertEqual(attempted('BBBB', 'oBBBB'), 'BBBoBBB')
 
     def test_header_cookies(self):
         from http.cookiejar import Cookie

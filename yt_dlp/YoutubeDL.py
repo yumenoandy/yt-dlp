@@ -92,6 +92,7 @@ from .utils import (
     POSTPROCESS_WHEN,
     STR_FORMAT_RE_TMPL,
     STR_FORMAT_TYPES,
+    BotCheckError,
     ContentTooShortError,
     DateRange,
     DownloadCancelled,
@@ -661,6 +662,7 @@ class YoutubeDL:
         self._download_retcode = 0
         self._num_downloads = 0
         self._num_videos = 0
+        self._bot_check_failures = 0
         self._playlist_level = 0
         self._playlist_urls = set()
         self.cache = Cache(self)
@@ -1775,6 +1777,8 @@ class YoutubeDL:
                     msg += '\nYou might want to use a VPN or a proxy server (with --proxy) to workaround.'
                     self.report_error(msg)
                 except ExtractorError as e:  # An error we somewhat expected
+                    if isinstance(e, BotCheckError):
+                        self._bot_check_failures += 1
                     self.report_error(str(e), e.format_traceback())
                 except Exception as e:
                     if self.params.get('ignoreerrors'):
@@ -2195,12 +2199,20 @@ class YoutubeDL:
                 f'[download] Downloading item {self._format_screen(i + 1, self.Styles.ID)} '
                 f'of {self._format_screen(n_entries, self.Styles.EMPHASIS)}')
 
+            previous_bot_checks = self._bot_check_failures
             entry_result = self.__process_iterable_entry(entry, download, collections.ChainMap({
                 'playlist_index': playlist_index,
                 'playlist_autonumber': i + 1,
             }, extra))
             if not entry_result:
                 failures += 1
+            elif entry_result.get('_type', 'video') == 'video':
+                self._bot_check_failures = 0
+            if self._bot_check_failures >= max(self._MAX_BOT_CHECK_FAILURES, previous_bot_checks + 1):
+                self.report_error(
+                    f'Skipping the remaining entries in playlist "{title}" since the site '
+                    f'answered {self._bot_check_failures} videos in a row with a bot check')
+                break
             if failures >= max_failures:
                 self.report_error(
                     f'Skipping the remaining entries in playlist "{title}" since {failures} items failed extraction')
@@ -2224,6 +2236,9 @@ class YoutubeDL:
         ie_result = self.run_all_pps('playlist', ie_result)
         self.to_screen(f'[download] Finished downloading playlist: {title}')
         return ie_result
+
+    # Consecutive bot checks after which the rest of a playlist is skipped
+    _MAX_BOT_CHECK_FAILURES = 3
 
     @_handle_extraction_exceptions
     def __process_iterable_entry(self, entry, download, extra_info):

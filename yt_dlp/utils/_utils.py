@@ -1020,6 +1020,10 @@ class ExtractorError(YoutubeDLError):
             self.args = (self.msg, )  # Cannot be property
 
 
+class BotCheckError(ExtractorError):
+    """The site is refusing this session or IP address, so other videos from it will fail as well"""
+
+
 class UnsupportedError(ExtractorError):
     def __init__(self, url):
         super().__init__(

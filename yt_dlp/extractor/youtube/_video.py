@@ -32,6 +32,7 @@ from ...networking import HEADRequest
 from ...networking.exceptions import HTTPError
 from ...utils import (
     NO_DEFAULT,
+    BotCheckError,
     ExtractorError,
     LazyList,
     bug_reports_message,
@@ -4230,8 +4231,11 @@ class YoutubeIE(YoutubeBaseInfoExtractor):
                     reason += f'. {subreason}'
             if reason:
                 if 'sign in' in reason.lower():
+                    is_bot_check = 'not a bot' in reason.lower()
                     reason = remove_end(reason, 'This helps protect our community. Learn more')
                     reason = f'{remove_end(reason.strip(), ".")}. {self._youtube_login_hint}'
+                    if is_bot_check:
+                        reason = BotCheckError(reason, expected=True)
                 elif get_first(playability_statuses, ('errorScreen', 'playerCaptchaViewModel', {dict})):
                     reason += '. YouTube is requiring a captcha challenge before playback'
                 elif "This content isn't available, try again later" in reason:
