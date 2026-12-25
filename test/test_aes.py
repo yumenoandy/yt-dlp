@@ -43,6 +43,18 @@ class TestAES(unittest.TestCase):
         decrypted = bytes(aes_decrypt(encrypted, key))
         self.assertEqual(decrypted, msg)
 
+    def test_fips_197_vectors(self):
+        plaintext = list(bytes.fromhex('00112233445566778899aabbccddeeff'))
+        for key_size, ciphertext in (
+            (16, '69c4e0d86a7b0430d8cdb78070b4c55a'),
+            (24, 'dda97ca4864cdfe06eaf70a0ec0d7191'),
+            (32, '8ea2b7ca516745bfeafc49904b496089'),
+        ):
+            with self.subTest(key_size=key_size):
+                expanded_key = key_expansion(list(range(key_size)))
+                self.assertEqual(bytes(aes_encrypt(plaintext, expanded_key)).hex(), ciphertext)
+                self.assertEqual(aes_decrypt(list(bytes.fromhex(ciphertext)), expanded_key), plaintext)
+
     def test_cbc_decrypt(self):
         data = b'\x97\x92+\xe5\x0b\xc3\x18\x91ky9m&\xb3\xb5@\xe6\x27\xc2\x96.\xc8u\x88\xab9-[\x9e|\xf1\xcd'
         decrypted = bytes(aes_cbc_decrypt(list(data), self.key, self.iv))

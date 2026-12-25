@@ -1,4 +1,5 @@
 import base64
+import struct
 from math import ceil
 
 from .compat import compat_ord
@@ -102,13 +103,13 @@ def aes_ecb_decrypt(data, key, iv=None):
     @param {int[]} iv          Unused for this mode
     @returns {int[]}           decrypted data
     """
-    expanded_key = key_expansion(key)
+    round_keys = _decryption_round_keys(key_expansion(key))
     block_count = ceil(len(data) / BLOCK_SIZE_BYTES)
 
     encrypted_data = []
     for i in range(block_count):
         block = data[i * BLOCK_SIZE_BYTES: (i + 1) * BLOCK_SIZE_BYTES]
-        encrypted_data += aes_decrypt(block, expanded_key)
+        encrypted_data += _decrypt_block(block, round_keys)
     return encrypted_data[:len(data)]
 
 
@@ -157,7 +158,7 @@ def aes_cbc_decrypt(data, key, iv):
     @param {int[]} iv          16-Byte IV
     @returns {int[]}           decrypted data
     """
-    expanded_key = key_expansion(key)
+    round_keys = _decryption_round_keys(key_expansion(key))
     block_count = ceil(len(data) / BLOCK_SIZE_BYTES)
 
     decrypted_data = []
@@ -166,7 +167,7 @@ def aes_cbc_decrypt(data, key, iv):
         block = data[i * BLOCK_SIZE_BYTES: (i + 1) * BLOCK_SIZE_BYTES]
         block += [0] * (BLOCK_SIZE_BYTES - len(block))
 
-        decrypted_block = aes_decrypt(block, expanded_key)
+        decrypted_block = _decrypt_block(block, round_keys)
         decrypted_data += xor(decrypted_block, previous_cipher_block)
         previous_cipher_block = block
     return decrypted_data[:len(data)]
@@ -251,17 +252,12 @@ def aes_encrypt(data, expanded_key):
     @param {int[]} expanded_key  176/208/240-Byte expanded key
     @returns {int[]}             16-Byte cipher
     """
-    rounds = len(expanded_key) // BLOCK_SIZE_BYTES - 1
+    if len(expanded_key) == BLOCK_SIZE_BYTES:  # no rounds
+        return xor(data, expanded_key)
 
-    data = xor(data, expanded_key[:BLOCK_SIZE_BYTES])
-    for i in range(1, rounds + 1):
-        data = sub_bytes(data)
-        data = shift_rows(data)
-        if i != rounds:
-            data = list(iter_mix_columns(data, MIX_COLUMN_MATRIX))
-        data = xor(data, expanded_key[i * BLOCK_SIZE_BYTES: (i + 1) * BLOCK_SIZE_BYTES])
-
-    return data
+    columns = _crypt_columns(
+        struct.unpack_from('>4I', bytes(data)), _to_columns(expanded_key), ENCRYPTION_TABLES, SBOX)
+    return list(struct.pack('>4I', *columns))
 
 
 def aes_decrypt(data, expanded_key):
@@ -272,15 +268,63 @@ def aes_decrypt(data, expanded_key):
     @param {int[]} expanded_key  176/208/240-Byte expanded key
     @returns {int[]}             16-Byte state
     """
-    rounds = len(expanded_key) // BLOCK_SIZE_BYTES - 1
+    if len(expanded_key) == BLOCK_SIZE_BYTES:  # no rounds
+        return xor(data, expanded_key)
 
-    for i in range(rounds, 0, -1):
-        data = xor(data, expanded_key[i * BLOCK_SIZE_BYTES: (i + 1) * BLOCK_SIZE_BYTES])
-        if i != rounds:
-            data = list(iter_mix_columns(data, MIX_COLUMN_MATRIX_INV))
-        data = shift_rows_inv(data)
-        data = sub_bytes_inv(data)
-    return xor(data, expanded_key[:BLOCK_SIZE_BYTES])
+    return _decrypt_block(data, _decryption_round_keys(expanded_key))
+
+
+def _to_columns(data):
+    return struct.unpack(f'>{len(data) // 4}I', bytes(data))
+
+
+def _decryption_round_keys(expanded_key):
+    """
+    Generate the key schedule of the equivalent inverse cipher (FIPS 197, section 5.3.5)
+
+    @param {int[]} expanded_key  176/208/240-Byte expanded key
+    @returns {int[]}             32-bit columns, last to first, InvMixColumns applied to all but the outer round keys
+    """
+    t0, t1, t2, t3 = DECRYPTION_TABLES
+    columns = list(reversed(_to_columns(expanded_key)))
+    columns[4:-4] = [
+        t0[SBOX[x >> 24]] ^ t1[SBOX[x >> 16 & 0xFF]] ^ t2[SBOX[x >> 8 & 0xFF]] ^ t3[SBOX[x & 0xFF]]
+        for x in columns[4:-4]]
+    return columns
+
+
+def _decrypt_block(data, round_keys):
+    # InvShiftRows is ShiftRows with the columns in reverse order
+    columns = _crypt_columns(
+        struct.unpack_from('>4I', bytes(data))[::-1], round_keys, DECRYPTION_TABLES, SBOX_INV)
+    return list(struct.pack('>4I', *columns[::-1]))
+
+
+def _crypt_columns(columns, round_keys, tables, sbox):
+    """
+    Run all rounds on one block
+
+    @param {int[]} columns     state as 4 big-endian 32-bit columns
+    @param {int[]} round_keys  round keys as 32-bit columns
+    @param {int[][]} tables    lookup tables from _build_round_tables
+    @param {int[]} sbox        S-box for the final round, which has no MixColumns
+    @returns {int[]}           state as 4 big-endian 32-bit columns
+    """
+    t0, t1, t2, t3 = tables
+    a, b, c, d = (x ^ key for x, key in zip(columns, round_keys[:4], strict=True))
+
+    last_round = len(round_keys) - 4
+    for i in range(4, last_round, 4):
+        a, b, c, d = (
+            t0[a >> 24] ^ t1[b >> 16 & 0xFF] ^ t2[c >> 8 & 0xFF] ^ t3[d & 0xFF] ^ round_keys[i],
+            t0[b >> 24] ^ t1[c >> 16 & 0xFF] ^ t2[d >> 8 & 0xFF] ^ t3[a & 0xFF] ^ round_keys[i + 1],
+            t0[c >> 24] ^ t1[d >> 16 & 0xFF] ^ t2[a >> 8 & 0xFF] ^ t3[b & 0xFF] ^ round_keys[i + 2],
+            t0[d >> 24] ^ t1[a >> 16 & 0xFF] ^ t2[b >> 8 & 0xFF] ^ t3[c & 0xFF] ^ round_keys[i + 3])
+
+    return [
+        (sbox[w >> 24] << 24 | sbox[x >> 16 & 0xFF] << 16 | sbox[y >> 8 & 0xFF] << 8 | sbox[z & 0xFF]) ^ key
+        for (w, x, y, z), key in zip(
+            ((a, b, c, d), (b, c, d, a), (c, d, a, b), (d, a, b, c)), round_keys[last_round:], strict=True)]
 
 
 def aes_decrypt_text(data, password, key_size_bytes):
@@ -344,14 +388,6 @@ SBOX_INV = (0x52, 0x09, 0x6a, 0xd5, 0x30, 0x36, 0xa5, 0x38, 0xbf, 0x40, 0xa3, 0x
             0x60, 0x51, 0x7f, 0xa9, 0x19, 0xb5, 0x4a, 0x0d, 0x2d, 0xe5, 0x7a, 0x9f, 0x93, 0xc9, 0x9c, 0xef,
             0xa0, 0xe0, 0x3b, 0x4d, 0xae, 0x2a, 0xf5, 0xb0, 0xc8, 0xeb, 0xbb, 0x3c, 0x83, 0x53, 0x99, 0x61,
             0x17, 0x2b, 0x04, 0x7e, 0xba, 0x77, 0xd6, 0x26, 0xe1, 0x69, 0x14, 0x63, 0x55, 0x21, 0x0c, 0x7d)
-MIX_COLUMN_MATRIX = ((0x2, 0x3, 0x1, 0x1),
-                     (0x1, 0x2, 0x3, 0x1),
-                     (0x1, 0x1, 0x2, 0x3),
-                     (0x3, 0x1, 0x1, 0x2))
-MIX_COLUMN_MATRIX_INV = ((0xE, 0xB, 0xD, 0x9),
-                         (0x9, 0xE, 0xB, 0xD),
-                         (0xD, 0x9, 0xE, 0xB),
-                         (0xB, 0xD, 0x9, 0xE))
 RIJNDAEL_EXP_TABLE = (0x01, 0x03, 0x05, 0x0F, 0x11, 0x33, 0x55, 0xFF, 0x1A, 0x2E, 0x72, 0x96, 0xA1, 0xF8, 0x13, 0x35,
                       0x5F, 0xE1, 0x38, 0x48, 0xD8, 0x73, 0x95, 0xA4, 0xF7, 0x02, 0x06, 0x0A, 0x1E, 0x22, 0x66, 0xAA,
                       0xE5, 0x34, 0x5C, 0xE4, 0x37, 0x59, 0xEB, 0x26, 0x6A, 0xBE, 0xD9, 0x70, 0x90, 0xAB, 0xE6, 0x31,
@@ -384,6 +420,30 @@ RIJNDAEL_LOG_TABLE = (0x00, 0x00, 0x19, 0x01, 0x32, 0x02, 0x1a, 0xc6, 0x4b, 0xc7
                       0x53, 0x39, 0x84, 0x3c, 0x41, 0xa2, 0x6d, 0x47, 0x14, 0x2a, 0x9e, 0x5d, 0x56, 0xf2, 0xd3, 0xab,
                       0x44, 0x11, 0x92, 0xd9, 0x23, 0x20, 0x2e, 0x89, 0xb4, 0x7c, 0xb8, 0x26, 0x77, 0x99, 0xe3, 0xa5,
                       0x67, 0x4a, 0xed, 0xde, 0xc5, 0x31, 0xfe, 0x18, 0x0d, 0x63, 0x8c, 0x80, 0xc0, 0xf7, 0x70, 0x07)
+
+
+def _build_round_tables(sbox, coefficients):
+    """
+    Combine SubBytes and MixColumns into one lookup table per state row
+
+    @param {int[]} sbox          S-box
+    @param {int[]} coefficients  first column of the MixColumns matrix
+    @returns {int[][]}           4 tables mapping a state byte to its 32-bit contribution to a column
+    """
+    table = [
+        int.from_bytes(
+            RIJNDAEL_EXP_TABLE[(RIJNDAEL_LOG_TABLE[x] + RIJNDAEL_LOG_TABLE[y]) % 0xFF] if x else 0
+            for y in coefficients)
+        for x in sbox]
+    tables = [table]
+    for _ in range(3):
+        table = [x >> 8 | (x & 0xFF) << 24 for x in table]
+        tables.append(table)
+    return tables
+
+
+ENCRYPTION_TABLES = _build_round_tables(SBOX, (0x2, 0x1, 0x1, 0x3))
+DECRYPTION_TABLES = _build_round_tables(SBOX_INV, (0xE, 0x9, 0xD, 0xB))
 
 
 def key_expansion(data):
@@ -429,10 +489,6 @@ def sub_bytes(data):
     return [SBOX[x] for x in data]
 
 
-def sub_bytes_inv(data):
-    return [SBOX_INV[x] for x in data]
-
-
 def rotate(data):
     return [*data[1:], data[0]]
 
@@ -447,25 +503,6 @@ def key_schedule_core(data, rcon_iteration):
 
 def xor(data1, data2):
     return [x ^ y for x, y in zip(data1, data2, strict=False)]
-
-
-def iter_mix_columns(data, matrix):
-    for i in (0, 4, 8, 12):
-        for row in matrix:
-            mixed = 0
-            for j in range(4):
-                # xor is (+) and (-)
-                mixed ^= (0 if data[i:i + 4][j] == 0 or row[j] == 0 else
-                          RIJNDAEL_EXP_TABLE[(RIJNDAEL_LOG_TABLE[data[i + j]] + RIJNDAEL_LOG_TABLE[row[j]]) % 0xFF])
-            yield mixed
-
-
-def shift_rows(data):
-    return [data[((column + row) & 0b11) * 4 + row] for column in range(4) for row in range(4)]
-
-
-def shift_rows_inv(data):
-    return [data[((column - row) & 0b11) * 4 + row] for column in range(4) for row in range(4)]
 
 
 def shift_block(data):
