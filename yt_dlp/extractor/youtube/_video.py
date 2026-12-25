@@ -3767,7 +3767,7 @@ class YoutubeIE(YoutubeBaseInfoExtractor):
                             'fragments': build_fragments(fmt),
                         }
                     if all_formats or 'dashy' not in format_types:
-                        fmt['downloader_options'] = {'http_chunk_size': CHUNK_SIZE}
+                        fmt['downloader_options'] = {'http_chunk_size': CHUNK_SIZE, 'range_query': 'range'}
                         yield fmt
 
             yield from process_https_formats()

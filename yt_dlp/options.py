@@ -1013,7 +1013,7 @@ def create_parser():
     downloader.add_option(
         '-N', '--concurrent-fragments',
         dest='concurrent_fragment_downloads', metavar='N', default=1, type=int,
-        help='Number of fragments of a dash/hlsnative video that should be downloaded concurrently (default is %default)')
+        help='Number of fragments of a dash/hlsnative video, or chunks of a YouTube https format, that should be downloaded concurrently (default is %default)')
     downloader.add_option(
         '-r', '--limit-rate', '--rate-limit',
         dest='ratelimit', metavar='RATE',
